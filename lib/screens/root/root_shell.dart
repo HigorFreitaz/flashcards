@@ -1,15 +1,19 @@
-import '../../data/repositories/deck_repository.dart';
-import '../../widgets/feedback/lume_toast.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:home_widget/home_widget.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/repositories/deck_repository.dart';
 import '../../data/repositories/settings_repository.dart';
+import '../../theme/lume_theme.dart';
 import '../../viewmodels/root_shell_view_model.dart';
+import '../../widgets/feedback/lume_toast.dart';
 import '../challenge/challenge_screen.dart';
 import '../home/home_screen.dart';
 import '../library/library_screen.dart';
 import '../settings/settings_screen.dart';
-import '../../theme/lume_theme.dart';
+import '../study/study_screen.dart';
 
 /// Casca com a navegação inferior — Início, Baralhos, Desafios e Ajustes.
 /// As telas de detalhe (baralho, estudo, criação, avisos) são empurradas
@@ -40,6 +44,48 @@ class _RootShellView extends StatefulWidget {
 
 class _RootShellViewState extends State<_RootShellView> {
   late int _index = widget.initialTab;
+  StreamSubscription<Uri?>? _widgetClickSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    _initHomeWidgetDeepLink();
+  }
+
+  void _initHomeWidgetDeepLink() {
+    HomeWidget.initiallyLaunchedFromHomeWidget().then(_handleWidgetUri);
+    _widgetClickSubscription = HomeWidget.widgetClicked.listen(_handleWidgetUri);
+  }
+
+  void _handleWidgetUri(Uri? uri) {
+    if (uri == null || !mounted) return;
+    if (uri.scheme == 'lume' && uri.host == 'study') {
+      _openStudySession();
+    }
+  }
+
+  void _openStudySession() {
+    final deckRepo = context.read<DeckRepository>();
+    final queue = StudyQueueItem.fromDecks(deckRepo.decks);
+    if (queue.isEmpty) {
+      showLumeToast(context, 'Tudo revisado por hoje! 🎉');
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StudyScreen(
+          queue: queue,
+          sessionTitle: 'Revisão do dia',
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _widgetClickSubscription?.cancel();
+    super.dispose();
+  }
 
   void _goToTab(int index) => setState(() => _index = index);
 

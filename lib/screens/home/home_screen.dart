@@ -11,6 +11,7 @@ import '../../theme/lume_colors.dart';
 import '../../theme/lume_metrics.dart';
 import '../../utils/pt_br_date.dart';
 import '../../viewmodels/home_view_model.dart';
+import '../../data/services/home_widget_service.dart';
 import '../../widgets/buttons/lume_button.dart';
 import 'widgets/progress_ring.dart';
 import 'widgets/week_streak_row.dart';
@@ -60,6 +61,14 @@ class _HomeView extends StatelessWidget {
     final dailyPercent = viewModel.dailyPercent;
     final recentDecks = [...viewModel.decks]
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      HomeWidgetService.updateWidgetData(
+        decks: viewModel.decks,
+        streak: viewModel.streakDays,
+        todayStudied: viewModel.minutesStudiedToday,
+      );
+    });
 
     return SafeArea(
       child: SingleChildScrollView(
