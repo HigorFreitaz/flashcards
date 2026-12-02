@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../data/repositories/deck_repository.dart';
+import '../models/ai_attachment.dart';
 import '../models/deck.dart';
 import '../models/flashcard.dart';
 
@@ -36,6 +37,20 @@ class CreateCardViewModel extends ChangeNotifier {
   Future<void> saveGeneratedCards(
       String targetDeckId, List<Flashcard> cards) async {
     await _deckRepository.addGeneratedCards(targetDeckId, cards);
+  }
+
+  Future<List<GeneratedCardDraft>> generateCardsWithAi({
+    String prompt = '',
+    String? deckName,
+    int cardCount = 6,
+    List<AiAttachment> attachments = const [],
+  }) {
+    return _deckRepository.generateCardsWithAi(
+      prompt: prompt,
+      deckName: deckName,
+      cardCount: cardCount,
+      attachments: attachments,
+    );
   }
 
   @override

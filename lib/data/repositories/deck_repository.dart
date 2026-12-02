@@ -1,5 +1,8 @@
 import '../services/offline_api_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
+import '../../models/ai_attachment.dart';
 import '../../models/deck.dart';
 import '../../models/flashcard.dart';
 import '../services/api_service.dart';
@@ -184,5 +187,49 @@ class DeckRepository extends ChangeNotifier {
       card.status = Flashcard.fromJson(response as Map<String, dynamic>).status;
     }
     notifyListeners();
+  }
+
+  Future<List<GeneratedCardDraft>> generateCardsWithAi({
+    String prompt = '',
+    String? deckName,
+    int cardCount = 6,
+    List<AiAttachment> attachments = const [],
+  }) async {
+    final fields = <String, String>{
+      'prompt': prompt.trim(),
+      'cardCount': '$cardCount',
+      if (deckName != null && deckName.trim().isNotEmpty)
+        'deckName': deckName.trim(),
+    };
+    final files = attachments
+        .map(
+          (item) => http.MultipartFile.fromBytes(
+            'files',
+            item.bytes,
+            filename: item.name,
+            contentType: MediaType.parse(item.mimeType),
+          ),
+        )
+        .toList();
+
+    final response = await _api.postMultipart(
+      '/ai/generate-cards',
+      fields: fields,
+      files: files,
+    );
+
+    final rawCards = response is Map ? response['cards'] as List? : null;
+    if (rawCards == null || rawCards.isEmpty) {
+      throw ApiException(
+        502,
+        'A IA não retornou cartões válidos. Tente ajustar o pedido ou o material.',
+      );
+    }
+
+    return rawCards
+        .whereType<Map<String, dynamic>>()
+        .map(GeneratedCardDraft.fromJson)
+        .where((c) => c.front.isNotEmpty && c.back.isNotEmpty)
+        .toList();
   }
 }

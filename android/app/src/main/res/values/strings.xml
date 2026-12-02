@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">Cartão do dia</string>
+    <string name="widget_description">Veja o próximo cartão para revisar hoje e acompanhe sua ofensiva direto da tela inicial.</string>
+</resources>

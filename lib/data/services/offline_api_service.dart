@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/widgets.dart';
+import 'package:http/http.dart' as http;
 import 'api_service.dart';
 import 'offline_store.dart';
 import 'offline_resources.dart';
@@ -252,6 +253,32 @@ class OfflineApiService extends ApiService with WidgetsBindingObserver {
         : supportsOfflineMutation(endpoint)
             ? _mutateResource('DELETE', endpoint, {})
             : _onlineMutation(() => remote.delete(endpoint));
+  }
+
+  @override
+  Future<dynamic> postMultipart(
+    String endpoint, {
+    Map<String, String> fields = const {},
+    List<http.MultipartFile> files = const [],
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    _assertActive();
+    try {
+      return await remote.postMultipart(
+        endpoint,
+        fields: fields,
+        files: files,
+        timeout: timeout,
+      );
+    } catch (error) {
+      if (isConnectionFailure(error)) {
+        throw ApiException(
+          503,
+          'A geração com IA precisa de conexão com a internet.',
+        );
+      }
+      rethrow;
+    }
   }
 
   Future<dynamic> _onlineMutation(Future<dynamic> Function() action) async {

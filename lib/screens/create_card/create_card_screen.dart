@@ -1,19 +1,21 @@
-import 'dart:async';
-
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/repositories/deck_repository.dart';
+import '../../models/ai_attachment.dart';
 import '../../models/deck.dart';
 import '../../models/flashcard.dart';
 import '../../theme/lume_colors.dart';
 import '../../theme/lume_metrics.dart';
 import '../../viewmodels/create_card_view_model.dart';
-import '../../widgets/feedback/lume_bottom_sheet.dart';
 import '../../widgets/buttons/lume_button.dart';
-import '../../widgets/navigation/lume_segmented_tabs.dart';
-import '../../widgets/inputs/lume_text_field.dart';
+import '../../widgets/chips/lume_chip.dart';
+import '../../widgets/feedback/lume_bottom_sheet.dart';
 import '../../widgets/feedback/lume_toast.dart';
+import '../../widgets/inputs/lume_text_field.dart';
+import '../../widgets/navigation/lume_segmented_tabs.dart';
 import '../deck/deck_form_screen.dart';
 
 enum _EntryMode { type, ai }
@@ -22,62 +24,16 @@ enum _ResponseType { texto, duasOpcoes, quatroOpcoes }
 
 enum _AiState { idle, loading, done }
 
-class _AttachSource {
-  const _AttachSource({
-    required this.id,
-    required this.icon,
-    required this.label,
-    required this.file,
-    required this.size,
-  });
+const int _maxAttachments = 6;
+const int _maxPhotos = 3;
+const int _maxFileBytes = 10 * 1024 * 1024;
 
-  final String id;
-  final IconData icon;
-  final String label;
-  final String file;
-  final String size;
-}
-
-const _sources = [
-  _AttachSource(
-      id: 'foto',
-      icon: Icons.photo_camera_outlined,
-      label: 'Foto',
-      file: 'foto-anexada.jpg',
-      size: 'Imagem de anexo'),
-  _AttachSource(
-      id: 'audio',
-      icon: Icons.mic_none_rounded,
-      label: 'Áudio',
-      file: 'audio-gravado.m4a',
-      size: 'Áudio de aula'),
-  _AttachSource(
-      id: 'video',
-      icon: Icons.videocam_outlined,
-      label: 'Vídeo',
-      file: 'video-anexo.mp4',
-      size: 'Vídeo de estudo'),
-  _AttachSource(
-      id: 'pdf',
-      icon: Icons.picture_as_pdf_outlined,
-      label: 'PDF',
-      file: 'documento.pdf',
-      size: 'Documento PDF'),
-];
-
-class _GeneratedCard {
-  _GeneratedCard({
-    required this.tag,
-    required this.front,
-    required this.back,
-  });
-
-  final String tag;
-  final String front;
-  final String back;
-  final CardType type = CardType.text;
-  final int audioSeconds = 8;
-  final String? mediaCaption = null;
+String _imageMimeFromName(String name) {
+  final lower = name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  return 'image/jpeg';
 }
 
 /// Cria um cartão novo (digitado ou gerado por IA), ou edita um existente
@@ -120,13 +76,14 @@ class _CreateCardViewState extends State<_CreateCardView> {
       List.generate(4, (_) => TextEditingController());
   int _correctIndex = 0;
 
-  final Set<String> _attachSources = {};
+  final ImagePicker _imagePicker = ImagePicker();
+  final List<AiAttachment> _attachments = [];
   final _focusController = TextEditingController();
+  int _desiredCardCount = 6;
   _AiState _aiState = _AiState.idle;
   bool _saving = false;
-  List<_GeneratedCard> _generated = [];
+  List<GeneratedCardDraft> _generated = [];
   Set<int> _picked = {};
-  Timer? _generateTimer;
 
   Flashcard? get _editingCard =>
       context.read<CreateCardViewModel>().editingCard(widget.deckId);
@@ -162,8 +119,168 @@ class _CreateCardViewState extends State<_CreateCardView> {
     for (final c in _altControllers) {
       c.dispose();
     }
-    _generateTimer?.cancel();
     super.dispose();
+  }
+
+  int get _photoCount =>
+      _attachments.where((a) => a.kind == AiAttachmentKind.photo).length;
+
+  Future<void> _pickPhotoFromCamera() async {
+    if (_attachments.length >= _maxAttachments) {
+      showLumeToast(context, 'Máximo de $_maxAttachments anexos por vez.');
+      return;
+    }
+    if (_photoCount >= _maxPhotos) {
+      showLumeToast(context, 'Máximo de $_maxPhotos fotos por geração.');
+      return;
+    }
+    try {
+      final file = await _imagePicker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 80,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      if (bytes.length > _maxFileBytes) {
+        showLumeToast(context, 'A foto excede o limite de 10 MB.');
+        return;
+      }
+      final name = file.name.isNotEmpty
+          ? file.name
+          : 'foto-${DateTime.now().millisecondsSinceEpoch}.jpg';
+      setState(() {
+        _attachments.add(
+          AiAttachment(
+            id: 'att-${DateTime.now().microsecondsSinceEpoch}',
+            name: name,
+            mimeType: _imageMimeFromName(name),
+            bytes: bytes,
+            kind: AiAttachmentKind.photo,
+          ),
+        );
+      });
+    } catch (_) {
+      if (mounted) {
+        showLumeToast(context, 'Não foi possível abrir a câmera.');
+      }
+    }
+  }
+
+  Future<void> _pickPhotosFromGallery() async {
+    if (_attachments.length >= _maxAttachments) {
+      showLumeToast(context, 'Máximo de $_maxAttachments anexos por vez.');
+      return;
+    }
+    if (_photoCount >= _maxPhotos) {
+      showLumeToast(context, 'Máximo de $_maxPhotos fotos por geração.');
+      return;
+    }
+    try {
+      final files = await _imagePicker.pickMultiImage(
+        imageQuality: 80,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+      if (files.isEmpty || !mounted) return;
+      var skippedLimit = false;
+      final added = <AiAttachment>[];
+      var currentTotal = _attachments.length;
+      var currentPhotos = _photoCount;
+      for (final file in files) {
+        if (currentTotal >= _maxAttachments || currentPhotos >= _maxPhotos) {
+          skippedLimit = true;
+          break;
+        }
+        final bytes = await file.readAsBytes();
+        if (bytes.length > _maxFileBytes) {
+          skippedLimit = true;
+          continue;
+        }
+        final name = file.name.isNotEmpty
+            ? file.name
+            : 'imagem-${DateTime.now().millisecondsSinceEpoch}.jpg';
+        added.add(
+          AiAttachment(
+            id: 'att-${DateTime.now().microsecondsSinceEpoch}-${added.length}',
+            name: name,
+            mimeType: _imageMimeFromName(name),
+            bytes: bytes,
+            kind: AiAttachmentKind.photo,
+          ),
+        );
+        currentTotal++;
+        currentPhotos++;
+      }
+      if (!mounted) return;
+      if (added.isNotEmpty) {
+        setState(() => _attachments.addAll(added));
+      }
+      if (skippedLimit) {
+        showLumeToast(
+          context,
+          'Algumas imagens foram ignoradas (máx. $_maxPhotos fotos / 10 MB).',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        showLumeToast(context, 'Não foi possível acessar a galeria.');
+      }
+    }
+  }
+
+  Future<void> _pickPdf() async {
+    if (_attachments.length >= _maxAttachments) {
+      showLumeToast(context, 'Máximo de $_maxAttachments anexos por vez.');
+      return;
+    }
+    try {
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf'],
+      );
+      if (files.isEmpty || !mounted) return;
+      var skipped = false;
+      final added = <AiAttachment>[];
+      var currentTotal = _attachments.length;
+      for (final file in files) {
+        if (currentTotal >= _maxAttachments) {
+          skipped = true;
+          break;
+        }
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty || bytes.length > _maxFileBytes) {
+          skipped = true;
+          continue;
+        }
+        added.add(
+          AiAttachment(
+            id: 'att-${DateTime.now().microsecondsSinceEpoch}-${added.length}',
+            name: file.name,
+            mimeType: 'application/pdf',
+            bytes: bytes,
+            kind: AiAttachmentKind.pdf,
+          ),
+        );
+        currentTotal++;
+      }
+      if (!mounted) return;
+      if (added.isNotEmpty) {
+        setState(() => _attachments.addAll(added));
+      }
+      if (skipped) {
+        showLumeToast(
+          context,
+          'Alguns PDFs foram ignorados (máx. $_maxAttachments anexos / 10 MB).',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        showLumeToast(context, 'Não foi possível selecionar o PDF.');
+      }
+    }
   }
 
   Future<void> _openDeckPicker(CreateCardViewModel viewModel) async {
@@ -195,34 +312,35 @@ class _CreateCardViewState extends State<_CreateCardView> {
     }
   }
 
-  void _generate() {
+  Future<void> _generate(CreateCardViewModel viewModel, Deck? targetDeck) async {
+    final prompt = _focusController.text.trim();
+    if (prompt.isEmpty && _attachments.isEmpty) {
+      showLumeToast(
+        context,
+        'Adicione uma foto, um PDF ou digite o tema para gerar cartões.',
+      );
+      return;
+    }
+
     setState(() => _aiState = _AiState.loading);
-    _generateTimer?.cancel();
-    _generateTimer = Timer(const Duration(milliseconds: 1500), () {
+    try {
+      final drafts = await viewModel.generateCardsWithAi(
+        prompt: prompt,
+        deckName: targetDeck?.name,
+        cardCount: _desiredCardCount,
+        attachments: List<AiAttachment>.unmodifiable(_attachments),
+      );
       if (!mounted) return;
-
-      final focusText = _focusController.text.trim();
-      final topic = focusText.isNotEmpty ? focusText : 'Conceitos Principais';
-
-      final list = <_GeneratedCard>[
-        _GeneratedCard(
-          tag: 'CONCEITO 1',
-          front: 'Qual é o conceito principal de $topic?',
-          back: 'Definição e aplicação do conceito de $topic.',
-        ),
-        _GeneratedCard(
-          tag: 'APLICAÇÃO 2',
-          front: 'Qual é a aplicação prática de $topic?',
-          back: 'Exemplo prático de utilização de $topic.',
-        ),
-      ];
-
       setState(() {
-        _generated = list;
-        _picked = Set.of(List.generate(list.length, (i) => i));
+        _generated = drafts;
+        _picked = Set.of(List.generate(drafts.length, (i) => i));
         _aiState = _AiState.done;
       });
-    });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _aiState = _AiState.idle);
+      showLumeToast(context, error.toString());
+    }
   }
 
   Future<void> _save(CreateCardViewModel viewModel, Deck? targetDeck) async {
@@ -235,6 +353,10 @@ class _CreateCardViewState extends State<_CreateCardView> {
       }
 
       if (_mode == _EntryMode.ai) {
+        if (_picked.isEmpty) {
+          showLumeToast(context, 'Selecione pelo menos um cartão para salvar.');
+          return;
+        }
         final selected = _picked.toList()..sort();
         final cards = selected.map((i) {
           final g = _generated[i];
@@ -242,8 +364,7 @@ class _CreateCardViewState extends State<_CreateCardView> {
             id: 'card-${DateTime.now().microsecondsSinceEpoch}-$i',
             front: g.front,
             back: g.back,
-            type: g.type,
-            audioSeconds: g.audioSeconds,
+            type: CardType.text,
             mediaCaption: g.mediaCaption,
             aiGenerated: true,
           );
@@ -421,15 +542,18 @@ class _CreateCardViewState extends State<_CreateCardView> {
                             _picked.contains(i)
                                 ? _picked.remove(i)
                                 : _picked.add(i)),
-                        onRegenerate: _generate,
-                        attachSources: _attachSources,
-                        onToggleSource: (id) => setState(() {
-                          if (_attachSources.contains(id)) {
-                            _attachSources.remove(id);
-                          } else {
-                            _attachSources.add(id);
-                          }
-                        }),
+                        onRegenerate: () => _generate(viewModel, targetDeck),
+                        onEditInput: () =>
+                            setState(() => _aiState = _AiState.idle),
+                        attachments: _attachments,
+                        onPickCamera: _pickPhotoFromCamera,
+                        onPickGallery: _pickPhotosFromGallery,
+                        onPickPdf: _pickPdf,
+                        onRemoveAttachment: (id) => setState(() =>
+                            _attachments.removeWhere((item) => item.id == id)),
+                        desiredCardCount: _desiredCardCount,
+                        onDesiredCardCountChanged: (count) =>
+                            setState(() => _desiredCardCount = count),
                         focusController: _focusController,
                       ),
                   ],
@@ -452,11 +576,20 @@ class _CreateCardViewState extends State<_CreateCardView> {
                     Expanded(
                       child: LumeButton(
                         label: _mode == _EntryMode.ai
-                            ? 'Salvar ${_picked.length} em ${targetDeck?.shortName ?? 'baralho'}'
+                            ? (_aiState == _AiState.loading
+                                ? 'Gerando cartões…'
+                                : 'Salvar ${_picked.length} em ${targetDeck?.shortName ?? 'baralho'}')
                             : (isEditing
                                 ? 'Salvar alterações'
                                 : 'Salvar em ${targetDeck?.shortName ?? 'baralho'}'),
-                        onPressed: () => _save(viewModel, targetDeck),
+                        loading: _saving ||
+                            (_mode == _EntryMode.ai &&
+                                _aiState == _AiState.loading),
+                        onPressed: (_mode == _EntryMode.ai &&
+                                (_aiState == _AiState.loading ||
+                                    _picked.isEmpty))
+                            ? null
+                            : () => _save(viewModel, targetDeck),
                       ),
                     ),
                   ],
@@ -477,9 +610,10 @@ class _CreateCardViewState extends State<_CreateCardView> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: LumeButton(
-                          label: 'Gerar cartões',
-                          icon: Icons.auto_awesome_rounded,
-                          onPressed: _generate),
+                        label: 'Gerar cartões',
+                        icon: Icons.auto_awesome_rounded,
+                        onPressed: () => _generate(viewModel, targetDeck),
+                      ),
                     ),
                   ],
                 ),
@@ -635,19 +769,31 @@ class _AiModeForm extends StatelessWidget {
     required this.picked,
     required this.onTogglePicked,
     required this.onRegenerate,
-    required this.attachSources,
-    required this.onToggleSource,
+    required this.onEditInput,
+    required this.attachments,
+    required this.onPickCamera,
+    required this.onPickGallery,
+    required this.onPickPdf,
+    required this.onRemoveAttachment,
+    required this.desiredCardCount,
+    required this.onDesiredCardCountChanged,
     required this.focusController,
   });
 
   final String? fontFamily;
   final _AiState aiState;
-  final List<_GeneratedCard> generated;
+  final List<GeneratedCardDraft> generated;
   final Set<int> picked;
   final ValueChanged<int> onTogglePicked;
   final VoidCallback onRegenerate;
-  final Set<String> attachSources;
-  final ValueChanged<String> onToggleSource;
+  final VoidCallback onEditInput;
+  final List<AiAttachment> attachments;
+  final VoidCallback onPickCamera;
+  final VoidCallback onPickGallery;
+  final VoidCallback onPickPdf;
+  final ValueChanged<String> onRemoveAttachment;
+  final int desiredCardCount;
+  final ValueChanged<int> onDesiredCardCountChanged;
   final TextEditingController focusController;
 
   @override
@@ -660,7 +806,7 @@ class _AiModeForm extends StatelessWidget {
             children: [
               const _PulsingDot(),
               const SizedBox(width: 10),
-              Text('Lendo seu material…',
+              Text('Analisando seu material com IA…',
                   style: TextStyle(
                       fontFamily: fontFamily,
                       fontSize: 14,
@@ -693,14 +839,28 @@ class _AiModeForm extends StatelessWidget {
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
                       color: context.lume.ink)),
-              TextButton(
-                onPressed: onRegenerate,
-                child: Text('Refazer',
-                    style: TextStyle(
-                        fontFamily: fontFamily,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: context.lume.primary)),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    onPressed: onEditInput,
+                    child: Text('Editar material',
+                        style: TextStyle(
+                            fontFamily: fontFamily,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: context.lume.inkMuted)),
+                  ),
+                  TextButton(
+                    onPressed: onRegenerate,
+                    child: Text('Refazer',
+                        style: TextStyle(
+                            fontFamily: fontFamily,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: context.lume.primary)),
+                  ),
+                ],
               ),
             ],
           ),
@@ -758,9 +918,7 @@ class _AiModeForm extends StatelessWidget {
                                         fontSize: 10,
                                         fontWeight: FontWeight.w700,
                                         letterSpacing: 0.9,
-                                        color: g.type == CardType.text
-                                            ? context.lume.inkMuted
-                                            : context.lume.primary)),
+                                        color: context.lume.primary)),
                                 const SizedBox(height: 6),
                                 Text(g.front,
                                     style: TextStyle(
@@ -771,11 +929,12 @@ class _AiModeForm extends StatelessWidget {
                                         color: context.lume.ink)),
                                 const SizedBox(height: 4),
                                 Text(g.back,
-                                    maxLines: 1,
+                                    maxLines: 3,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                         fontFamily: fontFamily,
                                         fontSize: 13,
+                                        height: 1.4,
                                         color: context.lume.inkMuted)),
                               ],
                             ),
@@ -811,60 +970,50 @@ class _AiModeForm extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                       color: context.lume.ink)),
               const SizedBox(height: 4),
-              Text('Selecione os tipos de mídia para incluir no envio.',
+              Text(
+                  'Envie fotos de anotações, livros, quadros ou arquivos PDF — ou apenas digite o tema abaixo.',
                   style: TextStyle(
                       fontFamily: fontFamily,
                       fontSize: 13,
                       height: 1.45,
                       color: context.lume.inkMuted)),
               const SizedBox(height: 16),
-              GridView.count(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: 4,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
-                childAspectRatio: 0.85,
-                children: _sources.map((src) {
-                  final on = attachSources.contains(src.id);
-                  return GestureDetector(
-                    onTap: () => onToggleSource(src.id),
-                    child: Container(
-                      decoration: BoxDecoration(
-                          color: on
-                              ? context.lume.primary
-                              : context.lume.background,
-                          borderRadius: BorderRadius.circular(16)),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(src.icon,
-                              size: 20,
-                              color: on
-                                  ? context.lume.background
-                                  : context.lume.ink),
-                          const SizedBox(height: 5),
-                          Text(src.label,
-                              style: TextStyle(
-                                  fontFamily: fontFamily,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: on
-                                      ? context.lume.background
-                                      : context.lume.ink)),
-                        ],
-                      ),
+              Row(
+                children: [
+                  Expanded(
+                    child: _PickerTile(
+                      icon: Icons.photo_camera_outlined,
+                      label: 'Câmera',
+                      fontFamily: fontFamily,
+                      onTap: onPickCamera,
                     ),
-                  );
-                }).toList(),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _PickerTile(
+                      icon: Icons.photo_library_outlined,
+                      label: 'Galeria',
+                      fontFamily: fontFamily,
+                      onTap: onPickGallery,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _PickerTile(
+                      icon: Icons.picture_as_pdf_outlined,
+                      label: 'PDF',
+                      fontFamily: fontFamily,
+                      onTap: onPickPdf,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-        if (attachSources.isNotEmpty) ...[
+        if (attachments.isNotEmpty) ...[
           const SizedBox(height: 12),
-          ..._sources.where((s) => attachSources.contains(s.id)).map((src) =>
-              Padding(
+          ...attachments.map((item) => Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Container(
                   padding:
@@ -874,22 +1023,41 @@ class _AiModeForm extends StatelessWidget {
                       borderRadius: BorderRadius.circular(16)),
                   child: Row(
                     children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                            color: context.lume.background,
-                            borderRadius: BorderRadius.circular(11)),
-                        alignment: Alignment.center,
-                        child:
-                            Icon(src.icon, size: 16, color: context.lume.ink),
-                      ),
+                      if (item.kind == AiAttachmentKind.photo)
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.memory(
+                            item.bytes,
+                            width: 36,
+                            height: 36,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Container(
+                              width: 36,
+                              height: 36,
+                              color: context.lume.background,
+                              alignment: Alignment.center,
+                              child: Icon(Icons.image_outlined,
+                                  size: 18, color: context.lume.ink),
+                            ),
+                          ),
+                        )
+                      else
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                              color: context.lume.background,
+                              borderRadius: BorderRadius.circular(11)),
+                          alignment: Alignment.center,
+                          child: Icon(Icons.picture_as_pdf_outlined,
+                              size: 18, color: context.lume.primary),
+                        ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(src.file,
+                            Text(item.name,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -898,7 +1066,8 @@ class _AiModeForm extends StatelessWidget {
                                     fontWeight: FontWeight.w600,
                                     color: context.lume.ink)),
                             const SizedBox(height: 2),
-                            Text(src.size,
+                            Text(
+                                '${item.kind == AiAttachmentKind.pdf ? 'PDF' : 'Foto'} · ${item.sizeLabel}',
                                 style: TextStyle(
                                     fontFamily: fontFamily,
                                     fontSize: 12,
@@ -907,7 +1076,7 @@ class _AiModeForm extends StatelessWidget {
                         ),
                       ),
                       IconButton(
-                        onPressed: () => onToggleSource(src.id),
+                        onPressed: () => onRemoveAttachment(item.id),
                         icon: Icon(Icons.close_rounded,
                             size: 18, color: context.lume.inkMuted),
                         tooltip: 'Remover anexo',
@@ -917,14 +1086,75 @@ class _AiModeForm extends StatelessWidget {
                 ),
               )),
         ],
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
+        const LumeFieldLabel('Pedido ou foco'),
         _MultilineBox(
             controller: focusController,
-            minHeight: 76,
+            minHeight: 84,
             fontFamily: fontFamily,
             placeholder:
-                'Opcional: descreva o foco. Ex. "conceitos principais do tema".'),
+                'Ex.: "Crie cartões sobre mitose e meiose" ou "Foque nas fórmulas do PDF anexado".'),
+        const SizedBox(height: 16),
+        const LumeFieldLabel('Quantidade de cartões'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [4, 6, 10]
+              .map(
+                (count) => LumeChip(
+                  label: '$count cartões',
+                  selected: desiredCardCount == count,
+                  onTap: () => onDesiredCardCountChanged(count),
+                ),
+              )
+              .toList(),
+        ),
       ],
+    );
+  }
+}
+
+class _PickerTile extends StatelessWidget {
+  const _PickerTile({
+    required this.icon,
+    required this.label,
+    required this.fontFamily,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final String? fontFamily;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: context.lume.background,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 22, color: context.lume.primary),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontFamily: fontFamily,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: context.lume.ink,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

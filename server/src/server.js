@@ -18,8 +18,10 @@ import progressRoutes from './routes/progress.routes.js';
 import challengesRoutes from './routes/challenges.routes.js';
 import notificationsRoutes from './routes/notifications.routes.js';
 import settingsRoutes from './routes/settings.routes.js';
+import aiRoutes from './routes/ai.routes.js';
 
 dotenv.config();
+dotenv.config({ path: new URL('../../.env', import.meta.url) });
 
 const errorStatus = err => Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
 export const app = express();
@@ -44,6 +46,7 @@ app.use('/api/progress', requireAuth, progressRoutes);
 app.use('/api/challenges', requireAuth, challengesRoutes);
 app.use('/api/notifications', requireAuth, notificationsRoutes);
 app.use('/api/settings', requireAuth, syncMutation, settingsRoutes);
+app.use('/api/ai', requireAuth, aiRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);

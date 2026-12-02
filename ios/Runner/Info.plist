@@ -4,6 +4,10 @@
 <dict>
 	<key>NSFaceIDUsageDescription</key>
 	<string>O Lume precisa de autenticação biométrica para desbloquear o app.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>O Lume usa a câmera para fotografar anotações e gerar flashcards com IA.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>O Lume acessa suas fotos para gerar flashcards com IA a partir de imagens.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

@@ -41,5 +41,11 @@ void main() {
         completes,
       );
     });
+
+    test('requestPinWidget safely returns false when plugin is unavailable',
+        () async {
+      final result = await HomeWidgetService.requestPinWidget();
+      expect(result, isFalse);
+    });
   });
 }

@@ -126,6 +126,30 @@ class ApiService {
     }
   }
 
+  Future<dynamic> postMultipart(
+    String endpoint, {
+    Map<String, String> fields = const {},
+    List<http.MultipartFile> files = const [],
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    try {
+      debugPrint('🌐 POST MULTIPART $_baseUrl$endpoint (${files.length} arquivos)');
+      final request =
+          http.MultipartRequest('POST', Uri.parse('$_baseUrl$endpoint'));
+      if (authToken != null) {
+        request.headers['Authorization'] = 'Bearer $authToken';
+      }
+      request.fields.addAll(fields);
+      request.files.addAll(files);
+      final streamed = await request.send().timeout(timeout);
+      final response = await http.Response.fromStream(streamed).timeout(timeout);
+      return _processResponse(response);
+    } catch (e) {
+      debugPrint('❌ Erro HTTP POST MULTIPART [$endpoint]: $e');
+      rethrow;
+    }
+  }
+
   dynamic _processResponse(http.Response response) {
     debugPrint(
         '📥 Response [${response.statusCode}] for URL ${response.request?.url}');

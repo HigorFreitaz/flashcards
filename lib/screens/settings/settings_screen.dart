@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/repositories/settings_repository.dart';
 import '../../data/services/biometric_service.dart';
+import '../../data/services/home_widget_service.dart';
 import '../../data/repositories/user_repository.dart';
 import '../../data/repositories/progress_repository.dart';
 import '../../data/repositories/challenge_repository.dart';
@@ -197,11 +199,51 @@ class _SettingsView extends StatelessWidget {
               }
             },
           ),
+          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ...[
+            const SizedBox(height: LumeSpacing.section),
+            const LumeFieldLabel('Tela inicial'),
+            _ActionRow(
+              title: 'Adicionar widget à tela inicial',
+              subtitle:
+                  'Veja o cartão do dia e sua ofensiva direto na tela inicial do celular.',
+              icon: Icons.widgets_outlined,
+              onTap: () => _addHomeWidget(context),
+            ),
+          ],
           const SizedBox(height: LumeSpacing.section),
           LumeButton(
             label: 'Sair da conta',
             variant: LumeButtonVariant.danger,
             onPressed: () => _confirmLogout(context),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _addHomeWidget(BuildContext context) async {
+    final pinned = await HomeWidgetService.requestPinWidget();
+    if (!context.mounted) return;
+    if (pinned) {
+      showLumeToast(
+        context,
+        'Toque em "Adicionar" para fixar o widget na tela inicial.',
+      );
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Como adicionar o widget'),
+        content: const Text(
+          '1. Segure em um espaço vazio da tela inicial e toque em "Widgets".\n\n'
+          '2. Em celulares Xiaomi/MIUI/HyperOS, toque em "Todos" (ou "Apps com vários widgets") e role até "Widgets do Android" no final da lista.\n\n'
+          '3. Procure por "Lume" e arraste "Cartão do dia" para a tela inicial.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Entendi'),
           ),
         ],
       ),
@@ -333,6 +375,70 @@ class _ToggleRow extends StatelessWidget {
               const SizedBox(width: 12),
               LumeSwitch(
                   value: value, semanticLabel: title, onChanged: onChanged),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionRow extends StatelessWidget {
+  const _ActionRow({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final fontFamily = Theme.of(context).textTheme.bodyMedium?.fontFamily;
+    return Material(
+      color: context.lume.surface,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          child: Row(
+            children: [
+              Icon(icon, color: context.lume.primary, size: 22),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontFamily: fontFamily,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: context.lume.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontFamily: fontFamily,
+                        fontSize: 13,
+                        height: 1.4,
+                        color: context.lume.inkMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(Icons.chevron_right_rounded, color: context.lume.inkMuted),
             ],
           ),
         ),
