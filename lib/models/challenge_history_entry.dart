@@ -11,6 +11,7 @@ class ChallengeHistoryEntry {
     this.targetCount = 15,
     this.answered = 0,
     this.deckIds = const [],
+    this.cardIds = const [],
     this.weakOnly = false,
     this.endsAt,
   });
@@ -23,6 +24,7 @@ class ChallengeHistoryEntry {
       targetCount: json['targetCount'] as int? ?? 15,
       answered: json['answered'] as int? ?? 0,
       deckIds: (json['deckIds'] as List? ?? []).cast<String>(),
+      cardIds: (json['cardIds'] as List? ?? []).cast<String>(),
       weakOnly: json['weakOnly'] == true,
       endsAt: DateTime.tryParse(json['endsAt']?.toString() ?? ''),
       week: json['week'] as String? ?? '',
@@ -46,6 +48,7 @@ class ChallengeHistoryEntry {
   final String id, kind, status;
   final int targetCount, answered;
   final List<String> deckIds;
+  final List<String> cardIds;
   final bool weakOnly;
   final DateTime? endsAt;
   bool get active => status == 'active';

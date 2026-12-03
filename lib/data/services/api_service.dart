@@ -41,6 +41,7 @@ class ApiService {
   }
 
   final String _baseUrl;
+  final http.Client _client = http.Client();
   String get baseUrl => _baseUrl;
   String? authToken;
 
@@ -52,7 +53,7 @@ class ApiService {
   Future<dynamic> get(String endpoint) async {
     try {
       debugPrint('🌐 GET $_baseUrl$endpoint');
-      final response = await http
+      final response = await _client
           .get(Uri.parse('$_baseUrl$endpoint'), headers: _headers)
           .timeout(const Duration(seconds: 15));
       return _processResponse(response);
@@ -65,13 +66,16 @@ class ApiService {
   Future<dynamic> post(String endpoint, Map<String, dynamic> body) async {
     try {
       debugPrint('🌐 POST $_baseUrl$endpoint');
-      final response = await http
+      final timeout = endpoint.startsWith('/ai/')
+          ? const Duration(seconds: 60)
+          : const Duration(seconds: 15);
+      final response = await _client
           .post(
             Uri.parse('$_baseUrl$endpoint'),
             headers: _headers,
             body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(timeout);
       return _processResponse(response);
     } catch (e) {
       debugPrint('❌ Erro HTTP POST [$endpoint]: $e');
@@ -82,7 +86,7 @@ class ApiService {
   Future<dynamic> put(String endpoint, Map<String, dynamic> body) async {
     try {
       debugPrint('🌐 PUT $_baseUrl$endpoint');
-      final response = await http
+      final response = await _client
           .put(
             Uri.parse('$_baseUrl$endpoint'),
             headers: _headers,
@@ -99,7 +103,7 @@ class ApiService {
   Future<dynamic> delete(String endpoint) async {
     try {
       debugPrint('🌐 DELETE $_baseUrl$endpoint');
-      final response = await http
+      final response = await _client
           .delete(Uri.parse('$_baseUrl$endpoint'), headers: _headers)
           .timeout(const Duration(seconds: 15));
       return _processResponse(response);
@@ -114,16 +118,11 @@ class ApiService {
     final request = http.Request(method, Uri.parse('$_baseUrl$endpoint'))
       ..headers.addAll({..._headers, 'Idempotency-Key': operationId})
       ..body = jsonEncode(body);
-    final client = http.Client();
-    try {
-      final response = await client
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(const Duration(seconds: 15));
-      return _processResponse(response);
-    } finally {
-      client.close();
-    }
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 15));
+    return _processResponse(response);
   }
 
   Future<dynamic> postMultipart(
@@ -133,7 +132,8 @@ class ApiService {
     Duration timeout = const Duration(seconds: 60),
   }) async {
     try {
-      debugPrint('🌐 POST MULTIPART $_baseUrl$endpoint (${files.length} arquivos)');
+      debugPrint(
+          '🌐 POST MULTIPART $_baseUrl$endpoint (${files.length} arquivos)');
       final request =
           http.MultipartRequest('POST', Uri.parse('$_baseUrl$endpoint'));
       if (authToken != null) {
@@ -141,7 +141,7 @@ class ApiService {
       }
       request.fields.addAll(fields);
       request.files.addAll(files);
-      final streamed = await request.send().timeout(timeout);
+      final streamed = await _client.send(request).timeout(timeout);
       final response = await http.Response.fromStream(streamed).timeout(timeout);
       return _processResponse(response);
     } catch (e) {

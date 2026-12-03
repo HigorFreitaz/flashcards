@@ -18,6 +18,8 @@ import '../study/study_screen.dart';
 
 enum _ChallengeTab { fromAI, own }
 
+enum _AiChallengeMode { decks, topic }
+
 class ChallengeScreen extends StatelessWidget {
   const ChallengeScreen({super.key});
 
@@ -40,6 +42,12 @@ class _ChallengeView extends StatefulWidget {
 
 class _ChallengeViewState extends State<_ChallengeView> {
   _ChallengeTab _tab = _ChallengeTab.fromAI;
+  _AiChallengeMode _aiMode = _AiChallengeMode.decks;
+  final _aiPromptController = TextEditingController();
+  final Set<String> _aiSelectedDecks = {};
+  int _aiQuestionCount = 10;
+  String _aiDeadline = '1 semana';
+
   final _nameController =
       TextEditingController(text: 'Sprint de véspera de prova');
   final Set<String> _selectedDecks = {};
@@ -52,15 +60,25 @@ class _ChallengeViewState extends State<_ChallengeView> {
   @override
   void initState() {
     super.initState();
-    final decks = context.read<ChallengeViewModel>().decks;
-    _selectedDecks.addAll(decks.take(3).map((d) => d.id));
+    final vm = context.read<ChallengeViewModel>();
+    _selectedDecks.addAll(vm.decks.take(3).map((d) => d.id));
+    if (!vm.hasAnyActiveCards) {
+      _aiMode = _AiChallengeMode.topic;
+    }
   }
 
   @override
   void dispose() {
+    _aiPromptController.dispose();
     _nameController.dispose();
     super.dispose();
   }
+
+  int _deadlineToDays(String deadline) => deadline == '3 dias'
+      ? 3
+      : deadline == '1 mês'
+          ? 30
+          : 7;
 
   Future<void> _startChallenge(
       ChallengeViewModel vm, ChallengeHistoryEntry entry) async {
@@ -91,6 +109,71 @@ class _ChallengeViewState extends State<_ChallengeView> {
     }
   }
 
+  Future<void> _generateAiChallenge(ChallengeViewModel vm) async {
+    if (_busy) return;
+    final prompt = _aiPromptController.text.trim();
+    if (_aiMode == _AiChallengeMode.topic && prompt.isEmpty) {
+      showLumeToast(
+        context,
+        'Digite o tema para a IA criar perguntas inéditas.',
+      );
+      return;
+    }
+    if (_aiMode == _AiChallengeMode.decks && !vm.hasAnyActiveCards) {
+      showLumeToast(
+        context,
+        'Sem cartões nos baralhos ainda. Use "Tema inédito" para gerar perguntas.',
+      );
+      return;
+    }
+
+    setState(() => _busy = true);
+    ChallengeHistoryEntry? created;
+    try {
+      created = await vm.generateAiChallenge(
+        mode: _aiMode == _AiChallengeMode.topic ? 'topic' : 'decks',
+        prompt: prompt,
+        targetCount: _aiQuestionCount,
+        durationDays: _deadlineToDays(_aiDeadline),
+        deckIds: _aiMode == _AiChallengeMode.decks
+            ? _aiSelectedDecks.toList()
+            : const [],
+      );
+      if (!mounted) return;
+      _aiPromptController.clear();
+    } catch (error) {
+      if (mounted) showLumeToast(context, error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+
+    if (created == null || !mounted) return;
+    final createdChallenge = created;
+    final startNow = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(createdChallenge.title),
+        content: Text(
+          '${createdChallenge.detail}\n\n'
+          'Meta: ${createdChallenge.targetCount} perguntas.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Depois'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Começar agora'),
+          ),
+        ],
+      ),
+    );
+    if (startNow == true && mounted) {
+      await _startChallenge(vm, createdChallenge);
+    }
+  }
+
   Future<void> _saveChallenge(ChallengeViewModel vm) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -100,11 +183,7 @@ class _ChallengeViewState extends State<_ChallengeView> {
           title: _nameController.text,
           targetCount: _questionCount,
           deckIds: _selectedDecks.toList(),
-          durationDays: _deadline == '3 dias'
-              ? 3
-              : _deadline == '1 mês'
-                  ? 30
-                  : 7,
+          durationDays: _deadlineToDays(_deadline),
           weakOnly: _weakCardsOnly);
       if (!mounted) return;
       setState(() {
@@ -191,9 +270,25 @@ class _ChallengeViewState extends State<_ChallengeView> {
                             child: const Text('Tentar novamente'))),
                   ...viewModel.challengeHistory.map((entry) => Card(
                           child: ListTile(
-                        title: Text(entry.title),
+                        title: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                entry.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (entry.kind == 'ai') ...[
+                              const SizedBox(width: 8),
+                              const LumeBadge(label: 'IA', emphasis: true),
+                            ],
+                          ],
+                        ),
                         subtitle: Text(
-                            '${entry.answered}/${entry.targetCount} · ${entry.status} · ${entry.scorePercent}%'),
+                            '${entry.answered}/${entry.targetCount} · ${entry.status} · ${entry.scorePercent}%'
+                            '${entry.detail.isNotEmpty ? '\n${entry.detail}' : ''}'),
+                        isThreeLine: entry.detail.isNotEmpty,
                         onTap: entry.active
                             ? () => _startChallenge(viewModel, entry)
                             : null,
@@ -215,13 +310,33 @@ class _ChallengeViewState extends State<_ChallengeView> {
                   const SizedBox(height: 18),
                   LumeSegmentedTabs<_ChallengeTab>(
                     options: const [_ChallengeTab.fromAI, _ChallengeTab.own],
-                    labels: const ['IA (protótipo)', 'Criar meu'],
+                    labels: const ['Com IA', 'Criar meu'],
                     value: _tab,
                     onChanged: (t) => setState(() => _tab = t),
                   ),
                   const SizedBox(height: 20),
                   if (_tab == _ChallengeTab.fromAI)
-                    _AiChallengeTab(fontFamily: fontFamily)
+                    _AiChallengeTab(
+                      fontFamily: fontFamily,
+                      mode: _aiMode,
+                      onModeChanged: (m) => setState(() => _aiMode = m),
+                      promptController: _aiPromptController,
+                      decks: viewModel.decks,
+                      hasAnyActiveCards: viewModel.hasAnyActiveCards,
+                      selectedDecks: _aiSelectedDecks,
+                      onToggleDeck: (id) => setState(() {
+                        if (_aiSelectedDecks.contains(id)) {
+                          _aiSelectedDecks.remove(id);
+                        } else {
+                          _aiSelectedDecks.add(id);
+                        }
+                      }),
+                      questionCount: _aiQuestionCount,
+                      onQuestionCountChanged: (v) =>
+                          setState(() => _aiQuestionCount = v),
+                      deadline: _aiDeadline,
+                      onDeadlineChanged: (d) => setState(() => _aiDeadline = d),
+                    )
                   else
                     _OwnChallengeTab(
                       fontFamily: fontFamily,
@@ -251,9 +366,13 @@ class _ChallengeViewState extends State<_ChallengeView> {
               minimum: const EdgeInsets.fromLTRB(16, 10, 16, 10),
               top: false,
               child: _tab == _ChallengeTab.fromAI
-                  ? const LumeButton(
-                      label: 'IA ainda não integrada',
-                      onPressed: null,
+                  ? LumeButton(
+                      label: _busy
+                          ? 'Montando desafio com IA…'
+                          : 'Gerar desafio com IA',
+                      icon: Icons.auto_awesome_rounded,
+                      loading: _busy,
+                      onPressed: () => _generateAiChallenge(viewModel),
                     )
                   : LumeButton(
                       label: _editingId == null
@@ -271,44 +390,160 @@ class _ChallengeViewState extends State<_ChallengeView> {
 }
 
 class _AiChallengeTab extends StatelessWidget {
-  const _AiChallengeTab({required this.fontFamily});
+  const _AiChallengeTab({
+    required this.fontFamily,
+    required this.mode,
+    required this.onModeChanged,
+    required this.promptController,
+    required this.decks,
+    required this.hasAnyActiveCards,
+    required this.selectedDecks,
+    required this.onToggleDeck,
+    required this.questionCount,
+    required this.onQuestionCountChanged,
+    required this.deadline,
+    required this.onDeadlineChanged,
+  });
+
   final String? fontFamily;
+  final _AiChallengeMode mode;
+  final ValueChanged<_AiChallengeMode> onModeChanged;
+  final TextEditingController promptController;
+  final List<Deck> decks;
+  final bool hasAnyActiveCards;
+  final Set<String> selectedDecks;
+  final ValueChanged<String> onToggleDeck;
+  final int questionCount;
+  final ValueChanged<int> onQuestionCountChanged;
+  final String deadline;
+  final ValueChanged<String> onDeadlineChanged;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(LumeSpacing.cardPadding),
-      decoration: BoxDecoration(
-        color: context.lume.primary,
-        borderRadius: BorderRadius.circular(LumeRadii.card),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('PROTÓTIPO · SEM INTEGRAÇÃO COM IA',
-              style: TextStyle(
-                  fontFamily: fontFamily,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: context.lume.background)),
-          const SizedBox(height: 14),
-          Text('Desafios com IA',
-              style: TextStyle(
-                  fontFamily: fontFamily,
-                  fontSize: 23,
-                  fontWeight: FontWeight.w700,
-                  color: context.lume.background)),
-          const SizedBox(height: 14),
-          Text(
-              'Esta função ainda não gera desafios, seleciona cartões ou registra progresso. '
-              'Para estudar agora, use a aba Criar meu e escolha seus baralhos.',
-              style: TextStyle(
-                  fontFamily: fontFamily,
-                  fontSize: 14,
-                  height: 1.5,
-                  color: context.lume.background)),
+    final isTopic = mode == _AiChallengeMode.topic;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(LumeSpacing.cardPadding),
+          decoration: BoxDecoration(
+            color: context.lume.primary,
+            borderRadius: BorderRadius.circular(LumeRadii.card),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('DESAFIO INTELIGENTE · IA',
+                  style: TextStyle(
+                      fontFamily: fontFamily,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.9,
+                      color: context.lume.background)),
+              const SizedBox(height: 10),
+              Text(
+                  isTopic
+                      ? 'Quiz inédito sobre qualquer tema'
+                      : 'Treino focado nos seus pontos fracos',
+                  style: TextStyle(
+                      fontFamily: fontFamily,
+                      fontSize: 21,
+                      height: 1.2,
+                      fontWeight: FontWeight.w700,
+                      color: context.lume.background)),
+              const SizedBox(height: 8),
+              Text(
+                  isTopic
+                      ? 'Informe um assunto e a IA cria um baralho com perguntas de múltipla escolha e inicia seu desafio.'
+                      : 'A IA analisa seus baralhos e erros recentes para montar um sprint personalizado com os cartões certos.',
+                  style: TextStyle(
+                      fontFamily: fontFamily,
+                      fontSize: 13.5,
+                      height: 1.45,
+                      color: context.lume.background)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        const LumeFieldLabel('Origem das perguntas'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            LumeChip(
+              label: 'Dos meus baralhos',
+              selected: mode == _AiChallengeMode.decks,
+              onTap: () => onModeChanged(_AiChallengeMode.decks),
+            ),
+            LumeChip(
+              label: 'Tema inédito',
+              selected: mode == _AiChallengeMode.topic,
+              onTap: () => onModeChanged(_AiChallengeMode.topic),
+            ),
+          ],
+        ),
+        if (!isTopic && decks.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          LumeFieldLabel(selectedDecks.isEmpty
+              ? 'Baralhos (todos incluídos)'
+              : 'Baralhos filtrados (${selectedDecks.length})'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: decks
+                .map((d) => LumeChip(
+                      label: d.shortName,
+                      selected: selectedDecks.contains(d.id),
+                      onTap: () => onToggleDeck(d.id),
+                    ))
+                .toList(),
+          ),
         ],
-      ),
+        if (!isTopic && !hasAnyActiveCards) ...[
+          const SizedBox(height: 12),
+          Text(
+            'Você ainda não tem cartões ativos nos baralhos. Troque para "Tema inédito" para a IA gerar perguntas novas.',
+            style: TextStyle(
+              fontFamily: fontFamily,
+              fontSize: 13,
+              color: context.lume.inkMuted,
+            ),
+          ),
+        ],
+        const SizedBox(height: 18),
+        LumeTextField(
+          label: isTopic ? 'Tema do desafio' : 'Foco do desafio (opcional)',
+          placeholder: isTopic
+              ? 'Ex.: Revolução Francesa, SQL Joins, Verbos irregulares'
+              : 'Ex.: Revisar o que mais errei esta semana',
+          controller: promptController,
+        ),
+        const SizedBox(height: 18),
+        const LumeFieldLabel('Quantidade de perguntas'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [5, 10, 15]
+              .map((n) => LumeChip(
+                    label: '$n perguntas',
+                    selected: questionCount == n,
+                    onTap: () => onQuestionCountChanged(n),
+                  ))
+              .toList(),
+        ),
+        const SizedBox(height: 18),
+        const LumeFieldLabel('Prazo'),
+        Wrap(
+          spacing: 8,
+          children: ['3 dias', '1 semana', '1 mês']
+              .map((d) => LumeChip(
+                    label: d,
+                    selected: deadline == d,
+                    onTap: () => onDeadlineChanged(d),
+                  ))
+              .toList(),
+        ),
+      ],
     );
   }
 }

@@ -32,7 +32,7 @@ services:
       PUSH_WEBHOOK_URL: ${PUSH_WEBHOOK_URL:-}
       PUSH_WEBHOOK_TOKEN: ${PUSH_WEBHOOK_TOKEN:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_TEXT_MODEL: ${GROQ_TEXT_MODEL:-openai/gpt-oss-120b}
+      GROQ_TEXT_MODEL: ${GROQ_TEXT_MODEL:-openai/gpt-oss-20b}
       GROQ_VISION_MODEL: ${GROQ_VISION_MODEL:-qwen/qwen3.8-27b}
       DATABASE_URL: postgres://${POSTGRES_USER:-lume_user}:${POSTGRES_PASSWORD:-lume_password}@db:5432/${POSTGRES_DB:-lume_db}
     depends_on:

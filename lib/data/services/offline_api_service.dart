@@ -149,18 +149,19 @@ class OfflineApiService extends ApiService with WidgetsBindingObserver {
         });
       }
       final revision = _localRevision;
-      final snapshots = <String, dynamic>{};
-      for (final path in [
+      const paths = [
         '/decks',
         '/settings',
         '/challenges',
         '/notifications',
         '/progress',
-        '/progress/history?offset=0'
-      ]) {
+        '/progress/history?offset=0',
+      ];
+      final entries = await Future.wait(paths.map((path) async {
         _assertActive();
-        snapshots[path] = await remote.get(path);
-      }
+        return MapEntry(path, await remote.get(path));
+      }));
+      final snapshots = Map<String, dynamic>.fromEntries(entries);
       await _exclusive(() async {
         _assertActive();
         // A snapshot requested before a local edit must not erase that edit.
@@ -228,6 +229,19 @@ class OfflineApiService extends ApiService with WidgetsBindingObserver {
   @override
   Future<dynamic> post(String endpoint, Map<String, dynamic> body) async {
     _assertActive();
+    if (endpoint.startsWith('/ai/')) {
+      try {
+        return await _onlineMutation(() => remote.post(endpoint, body));
+      } catch (error) {
+        if (isConnectionFailure(error)) {
+          throw ApiException(
+            503,
+            'A geração com IA precisa de conexão com a internet.',
+          );
+        }
+        rethrow;
+      }
+    }
     return endpoint.startsWith('/decks')
         ? _mutate('POST', endpoint, body)
         : supportsOfflineMutation(endpoint)
@@ -311,11 +325,16 @@ class OfflineApiService extends ApiService with WidgetsBindingObserver {
   Future<dynamic> _mutate(
       String method, String endpoint, Map<String, dynamic> body) async {
     if (endpoint.endsWith('/review') && body['challengeId'] != null) {
-      await synchronize();
       if (status.pending > 0 || status.offline || status.error != null) {
-        throw StateError('Sincronize seus cartões antes de iniciar um desafio.');
+        await synchronize();
+        if (status.pending > 0 || status.offline || status.error != null) {
+          throw StateError(
+              'Sincronize seus cartões antes de iniciar um desafio.');
+        }
       }
-      return _onlineMutation(() => remote.post(endpoint, body));
+      final result = await remote.post(endpoint, body);
+      unawaited(synchronize());
+      return result;
     }
     final result = await _exclusive(() async {
       if (_disposed || remote.authToken != _sessionToken) {

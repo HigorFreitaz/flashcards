@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateFlashcardsWithGroq } from '../src/services/ai.js';
+import {
+  generateChallengePlanWithGroq,
+  generateFlashcardsWithGroq,
+} from '../src/services/ai.js';
 
 function mockFetch(responseBody, status = 200) {
   const calls = [];
@@ -54,7 +57,7 @@ test('generates cards from user text using the text model', async () => {
   });
 
   assert.equal(result.usedVision, false);
-  assert.equal(result.model, 'openai/gpt-oss-120b');
+  assert.equal(result.model, 'openai/gpt-oss-20b');
   assert.equal(result.cards.length, 1);
   assert.equal(result.cards[0].tag, 'CONCEITO');
   assert.equal(fetchImpl.calls.length, 1);
@@ -126,5 +129,91 @@ test('returns helpful 400 when PDF has no selectable text and no other inputs', 
         pdfExtractor: async () => '   ',
       }),
     err => err.status === 400 && /escaneado/i.test(err.message),
+  );
+});
+
+test('generateChallengePlanWithGroq (decks mode) prioritizes valid card IDs and supplements safely', async () => {
+  const fetchImpl = mockFetch({
+    choices: [
+      {
+        message: {
+          content: JSON.stringify({
+            title: 'Resgate de Biologia',
+            detail: 'Foco nos cartões com mais erros recentes.',
+            cardIds: ['c-2', 'inexistente-999'],
+          }),
+        },
+      },
+    ],
+  });
+
+  const plan = await generateChallengePlanWithGroq({
+    mode: 'decks',
+    prompt: 'Revisar para prova',
+    targetCount: 3,
+    durationDays: 7,
+    candidates: [
+      { id: 'c-1', deckId: 'd-1', deckName: 'Biologia', front: 'ATP?', status: 'dominado', wrongCount: 0, correctCount: 4 },
+      { id: 'c-2', deckId: 'd-1', deckName: 'Biologia', front: 'Mitose?', status: 'aRevisar', wrongCount: 3, correctCount: 1 },
+      { id: 'c-3', deckId: 'd-2', deckName: 'Química', front: 'pH?', status: 'aRevisar', wrongCount: 2, correctCount: 0 },
+    ],
+    apiKey: 'gsk_test',
+    fetchImpl,
+  });
+
+  assert.equal(plan.mode, 'decks');
+  assert.equal(plan.title, 'Resgate de Biologia');
+  assert.equal(plan.cardIds.length, 3);
+  assert.equal(plan.cardIds[0], 'c-2');
+  assert.ok(!plan.cardIds.includes('inexistente-999'));
+  assert.deepEqual(plan.deckIds.sort(), ['d-1', 'd-2']);
+});
+
+test('generateChallengePlanWithGroq (topic mode) shuffles quiz options and keeps correctIndex consistent', async () => {
+  const fetchImpl = mockFetch({
+    choices: [
+      {
+        message: {
+          content: JSON.stringify({
+            title: 'Sprint SQL',
+            detail: 'Domine JOINs e agregações em 5 perguntas.',
+            deckName: 'Desafio IA · SQL',
+            cards: [
+              {
+                front: 'Qual cláusula filtra grupos após GROUP BY?',
+                options: ['HAVING', 'WHERE', 'ORDER BY', 'LIMIT'],
+                correctIndex: 0,
+              },
+            ],
+          }),
+        },
+      },
+    ],
+  });
+
+  // randInt determinístico que move o índice 0 para o final (índice 3)
+  const plan = await generateChallengePlanWithGroq({
+    mode: 'topic',
+    prompt: 'SQL básico',
+    targetCount: 5,
+    durationDays: 3,
+    apiKey: 'gsk_test',
+    fetchImpl,
+    randInt: () => 0,
+  });
+
+  assert.equal(plan.mode, 'topic');
+  assert.equal(plan.deckName, 'Desafio IA · SQL');
+  assert.equal(plan.cards.length, 1);
+  assert.equal(plan.cards[0].options.length, 4);
+  assert.notEqual(plan.cards[0].correctIndex, 0);
+  assert.equal(plan.cards[0].back, 'HAVING');
+  assert.equal(plan.cards[0].options[plan.cards[0].correctIndex], 'HAVING');
+});
+
+test('generateChallengePlanWithGroq (topic mode) requires a prompt', async () => {
+  await assert.rejects(
+    () => generateChallengePlanWithGroq({ mode: 'topic', prompt: '  ', apiKey: 'gsk_test' }),
+    err => err.status === 400,
   );
 });

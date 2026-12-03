@@ -115,7 +115,8 @@ class EmptyAccountApi extends FakeApi {
 }
 
 void main() {
-  testWidgets('AI prototype cannot create a real challenge', (tester) async {
+  testWidgets('AI challenge validates empty topic before calling API',
+      (tester) async {
     final api = EmptyAccountApi();
     final decks = DeckRepository(api);
     final challenges = ChallengeRepository(api);
@@ -128,11 +129,11 @@ void main() {
             theme: buildLumeTheme(brightness: Brightness.light),
             home: const ChallengeScreen())));
     await tester.pumpAndSettle();
-    expect(find.text('PROTÓTIPO · SEM INTEGRAÇÃO COM IA'), findsOneWidget);
+    expect(find.text('DESAFIO INTELIGENTE · IA'), findsOneWidget);
     final button = tester.widget<LumeButton>(
-        find.widgetWithText(LumeButton, 'IA ainda não integrada'));
-    expect(button.onPressed, isNull);
-    await tester.tap(find.text('IA ainda não integrada'));
+        find.widgetWithText(LumeButton, 'Gerar desafio com IA'));
+    expect(button.onPressed, isNotNull);
+    await tester.tap(find.text('Gerar desafio com IA'));
     await tester.pumpAndSettle();
     expect(api.writes, isEmpty);
     expect(challenges.history, isEmpty);

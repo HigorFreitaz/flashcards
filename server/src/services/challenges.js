@@ -3,7 +3,7 @@ import { createNotification } from './notifications.js';
 export function challengeJson(row) {
   return { id: row.id, week: row.week, title: row.title, detail: row.detail, scorePercent: row.score_percent,
     success: row.success, joined: row.joined, kind: row.kind, status: row.status,
-    targetCount: row.target_count, deckIds: row.deck_ids, weakOnly: row.weak_only,
+    targetCount: row.target_count, deckIds: row.deck_ids || [], cardIds: row.card_ids || [], weakOnly: row.weak_only,
     answered: row.answered, startsAt: row.starts_at, endsAt: row.ends_at };
 }
 export async function refreshChallenges(userId, db = pool, now = new Date()) {

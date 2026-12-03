@@ -1,7 +1,8 @@
+import { randomInt } from 'node:crypto';
 import { PDFParse } from 'pdf-parse';
 
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const DEFAULT_TEXT_MODEL = 'openai/gpt-oss-120b';
+const DEFAULT_TEXT_MODEL = 'openai/gpt-oss-20b';
 const DEFAULT_VISION_MODEL = 'qwen/qwen3.8-27b';
 
 const ALLOWED_IMAGE_MIMES = new Set([
@@ -235,13 +236,41 @@ export async function generateFlashcardsWithGroq({
     ? [{ type: 'text', text: userText }, ...imageParts]
     : userText;
 
+  const parsed = await callGroqJson({
+    apiKey: key,
+    model,
+    systemPrompt,
+    userContent,
+    fetchImpl,
+  });
+
+  const fallbackCaption = fileNames.length > 0 ? fileNames.join(', ').slice(0, 120) : null;
+  const cards = sanitizeCards(parsed, fallbackCaption);
+
+  return {
+    cards,
+    model,
+    usedVision,
+    imageCount: imageParts.length,
+    pdfCount: pdfSections.length,
+  };
+}
+
+async function callGroqJson({
+  apiKey,
+  model,
+  systemPrompt,
+  userContent,
+  maxCompletionTokens = 2048,
+  fetchImpl = globalThis.fetch,
+}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 50000);
 
   const requestBody = {
     model,
     temperature: 0.4,
-    max_completion_tokens: 2048,
+    max_completion_tokens: maxCompletionTokens,
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: systemPrompt },
@@ -259,7 +288,7 @@ export async function generateFlashcardsWithGroq({
     response = await fetchImpl(GROQ_CHAT_COMPLETIONS_URL, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${key}`,
+        Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(requestBody),
@@ -293,19 +322,246 @@ export async function generateFlashcardsWithGroq({
     if (response.status === 413) {
       throw httpError(400, 'O material enviado excede o limite de tamanho da IA. Envie menos texto ou fotos menores.');
     }
-    throw httpError(502, `Erro ao gerar cartões com IA: ${providerMessage}`);
+    throw httpError(502, `Erro ao gerar conteúdo com IA: ${providerMessage}`);
   }
 
   const messageContent = payload?.choices?.[0]?.message?.content;
-  const parsed = parseJsonFromContent(messageContent);
-  const fallbackCaption = fileNames.length > 0 ? fileNames.join(', ').slice(0, 120) : null;
-  const cards = sanitizeCards(parsed, fallbackCaption);
+  return parseJsonFromContent(messageContent);
+}
+
+function shuffleOptionsWithAnswer(options, correctIndex, randInt = randomInt) {
+  const entries = options.map((text, idx) => ({
+    text,
+    isCorrect: idx === correctIndex,
+  }));
+  for (let i = entries.length - 1; i > 0; i -= 1) {
+    const j = randInt(0, i + 1);
+    [entries[i], entries[j]] = [entries[j], entries[i]];
+  }
+  const shuffled = entries.map(e => e.text);
+  const nextCorrectIndex = entries.findIndex(e => e.isCorrect);
+  return { options: shuffled, correctIndex: nextCorrectIndex };
+}
+
+function sanitizeQuizCards(rawList, randInt = randomInt) {
+  const list = Array.isArray(rawList) ? rawList : [];
+  const cards = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const front = String(item.front ?? item.question ?? item.pergunta ?? '').trim();
+    if (!front) continue;
+
+    let options = Array.isArray(item.options)
+      ? item.options.map(o => String(o ?? '').trim()).filter(Boolean)
+      : null;
+    let correctIndex = Number.isInteger(item.correctIndex)
+      ? item.correctIndex
+      : Number.parseInt(String(item.correctIndex ?? ''), 10);
+
+    if (options && options.length >= 2) {
+      options = options.slice(0, 4);
+      if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex >= options.length) {
+        correctIndex = 0;
+      }
+      const shuffled = shuffleOptionsWithAnswer(options, correctIndex, randInt);
+      cards.push({
+        front,
+        back: shuffled.options[shuffled.correctIndex],
+        options: shuffled.options,
+        correctIndex: shuffled.correctIndex,
+      });
+      continue;
+    }
+
+    const back = String(item.back ?? item.answer ?? item.resposta ?? '').trim();
+    if (!back) continue;
+    cards.push({
+      front,
+      back,
+      options: null,
+      correctIndex: null,
+    });
+  }
+  return cards;
+}
+
+export async function generateChallengePlanWithGroq({
+  mode = 'decks',
+  prompt = '',
+  targetCount = 10,
+  durationDays = 7,
+  candidates = [],
+  apiKey = process.env.GROQ_API_KEY,
+  textModel = process.env.GROQ_TEXT_MODEL || DEFAULT_TEXT_MODEL,
+  fetchImpl = globalThis.fetch,
+  randInt = randomInt,
+} = {}) {
+  const key = String(apiKey || '').trim();
+  if (!key) {
+    throw httpError(
+      503,
+      'Chave da Groq (GROQ_API_KEY) não configurada no servidor.',
+    );
+  }
+
+  const normalizedMode = mode === 'topic' ? 'topic' : 'decks';
+  const trimmedPrompt = String(prompt || '').trim();
+  const parsedCount = Number.parseInt(String(targetCount ?? 10), 10);
+  const safeCount = Number.isFinite(parsedCount)
+    ? Math.min(Math.max(parsedCount, 3), 20)
+    : 10;
+  const parsedDays = Number.parseInt(String(durationDays ?? 7), 10);
+  const safeDays = Number.isFinite(parsedDays)
+    ? Math.min(Math.max(parsedDays, 1), 60)
+    : 7;
+
+  if (normalizedMode === 'topic') {
+    if (!trimmedPrompt) {
+      throw httpError(
+        400,
+        'Digite o tema do desafio para a IA criar perguntas inéditas.',
+      );
+    }
+
+    const systemPrompt = [
+      'Você é um tutor especialista em desafios de estudo (quiz e repetição espaçada) do aplicativo Lume.',
+      'Crie um desafio motivador com perguntas de múltipla escolha (4 alternativas curtas e plausíveis, apenas 1 correta).',
+      'Responda em português do Brasil, salvo se o tema for estudo de outro idioma.',
+      'Retorne EXCLUSIVAMENTE um objeto JSON válido neste formato:',
+      '{"title":"Título curto do desafio","detail":"Descrição motivadora de 1 frase","deckName":"Nome curto do baralho","cards":[{"front":"Pergunta...","options":["Alt A","Alt B","Alt C","Alt D"],"correctIndex":0}]}',
+      'Garanta que todas as 4 alternativas em "options" sejam distintas e que "correctIndex" seja um inteiro entre 0 e 3.',
+      'Não use opções como "Todas as anteriores", "Nenhuma das anteriores" nem cite letras (A, B, C, D) dentro do texto das alternativas, pois a ordem será embaralhada.',
+    ].join('\n');
+
+    const userContent = [
+      `Tema / objetivo pedido pelo usuário: ${trimmedPrompt}`,
+      `Quantidade de perguntas desejadas: ${safeCount}`,
+      `Prazo do desafio: ${safeDays} dias`,
+    ].join('\n');
+
+    const parsed = await callGroqJson({
+      apiKey: key,
+      model: textModel,
+      systemPrompt,
+      userContent,
+      maxCompletionTokens: 3072,
+      fetchImpl,
+    });
+
+    const cards = sanitizeQuizCards(parsed?.cards, randInt).slice(0, safeCount);
+    if (cards.length === 0) {
+      throw httpError(502, 'A IA não conseguiu gerar perguntas válidas para este desafio.');
+    }
+
+    const title = String(parsed?.title || `Desafio: ${trimmedPrompt}`).trim().slice(0, 70);
+    const detail = String(
+      parsed?.detail || `Responda ${cards.length} perguntas geradas por IA sobre ${trimmedPrompt}.`,
+    ).trim().slice(0, 180);
+    const deckName = String(parsed?.deckName || `Desafio IA · ${trimmedPrompt}`).trim().slice(0, 60);
+
+    return {
+      mode: 'topic',
+      title,
+      detail,
+      deckName,
+      targetCount: cards.length,
+      durationDays: safeDays,
+      weakOnly: false,
+      cards,
+      model: textModel,
+    };
+  }
+
+  // Modo 'decks': analisa os cartões existentes + erros recentes do usuário
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    throw httpError(
+      400,
+      'Você ainda não possui cartões ativos nos baralhos. Crie cartões ou use o modo "Tema inédito".',
+    );
+  }
+
+  // Ordena por prioridade (mais erros -> aRevisar -> novo -> dominado) e limita a 45 cartões para caber nos 8K TPM
+  const statusWeight = status => (status === 'aRevisar' ? 0 : status === 'novo' ? 1 : 2);
+  const ranked = [...candidates]
+    .sort((a, b) => {
+      const wrongDiff = (b.wrongCount || 0) - (a.wrongCount || 0);
+      if (wrongDiff !== 0) return wrongDiff;
+      return statusWeight(a.status) - statusWeight(b.status);
+    })
+    .slice(0, 45);
+
+  const desiredCount = Math.min(safeCount, ranked.length);
+  const compactCatalog = ranked.map(c => ({
+    id: c.id,
+    deck: c.deckName,
+    front: String(c.front || '').slice(0, 90),
+    status: c.status,
+    erros: c.wrongCount || 0,
+    acertos: c.correctCount || 0,
+  }));
+
+  const systemPrompt = [
+    'Você é um coach de estudos com repetição espaçada do aplicativo Lume.',
+    'Analise o catálogo de cartões do aluno (incluindo status e erros recentes) e monte um desafio personalizado.',
+    'Priorize cartões com mais erros, status "aRevisar" ou que correspondam ao objetivo informado pelo aluno.',
+    'Retorne EXCLUSIVAMENTE um objeto JSON válido neste formato:',
+    '{"title":"Título curto e motivador","detail":"Estratégia em 1 frase explicando o foco escolhido","cardIds":["id1","id2"]}',
+    'Use EXCLUSIVAMENTE IDs presentes na lista fornecida pelo usuário.',
+  ].join('\n');
+
+  const userContent = [
+    `Quantidade de cartões para selecionar: ${desiredCount}`,
+    `Prazo do desafio: ${safeDays} dias`,
+    trimmedPrompt
+      ? `Objetivo / foco do aluno: ${trimmedPrompt}`
+      : 'Objetivo do aluno: reforçar os pontos mais fracos e consolidar a revisão.',
+    `Catálogo de cartões:\n${JSON.stringify(compactCatalog)}`,
+  ].join('\n\n');
+
+  const parsed = await callGroqJson({
+    apiKey: key,
+    model: textModel,
+    systemPrompt,
+    userContent,
+    maxCompletionTokens: 1024,
+    fetchImpl,
+  });
+
+  const byId = new Map(ranked.map(c => [c.id, c]));
+  const pickedIds = [];
+  const seen = new Set();
+  for (const rawId of Array.isArray(parsed?.cardIds) ? parsed.cardIds : []) {
+    const id = String(rawId);
+    if (byId.has(id) && !seen.has(id)) {
+      seen.add(id);
+      pickedIds.push(id);
+    }
+    if (pickedIds.length >= desiredCount) break;
+  }
+  // Complementa deterministicamente caso o modelo retorne menos IDs válidos
+  for (const c of ranked) {
+    if (pickedIds.length >= desiredCount) break;
+    if (!seen.has(c.id)) {
+      seen.add(c.id);
+      pickedIds.push(c.id);
+    }
+  }
+
+  const deckIds = [...new Set(pickedIds.map(id => byId.get(id).deckId))];
+  const title = String(parsed?.title || 'Sprint inteligente com IA').trim().slice(0, 70);
+  const detail = String(
+    parsed?.detail || `Revise ${pickedIds.length} cartões priorizados pela IA para fortalecer seus estudos.`,
+  ).trim().slice(0, 180);
 
   return {
-    cards,
-    model,
-    usedVision,
-    imageCount: imageParts.length,
-    pdfCount: pdfSections.length,
+    mode: 'decks',
+    title,
+    detail,
+    deckIds,
+    cardIds: pickedIds,
+    targetCount: pickedIds.length,
+    durationDays: safeDays,
+    weakOnly: false,
+    model: textModel,
   };
 }

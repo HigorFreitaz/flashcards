@@ -17,6 +17,8 @@ class ChallengeViewModel extends ChangeNotifier {
   final ChallengeRepository _challengeRepository;
 
   List<Deck> get decks => _deckRepository.decks;
+  bool get hasAnyActiveCards =>
+      decks.any((d) => d.cards.any((c) => !c.suspended));
   List<ChallengeHistoryEntry> get challengeHistory =>
       _challengeRepository.history;
   bool get challengeJoined => _challengeRepository.joined;
@@ -39,6 +41,27 @@ class ChallengeViewModel extends ChangeNotifier {
         'durationDays': durationDays,
         'weakOnly': weakOnly,
       }, id: id);
+
+  Future<ChallengeHistoryEntry> generateAiChallenge({
+    required String mode,
+    String prompt = '',
+    int targetCount = 10,
+    int durationDays = 7,
+    List<String> deckIds = const [],
+  }) async {
+    final created = await _challengeRepository.generateAiChallenge(
+      mode: mode,
+      prompt: prompt,
+      targetCount: targetCount,
+      durationDays: durationDays,
+      deckIds: deckIds,
+    );
+    if (mode == 'topic') {
+      await _deckRepository.fetchDecks();
+    }
+    return created;
+  }
+
   Future<void> cancel(String id) => _challengeRepository.cancel(id);
   Future<void> delete(String id) => _challengeRepository.delete(id);
   int get weeklyAnswered => _challengeRepository.weeklyAnswered;
@@ -48,7 +71,36 @@ class ChallengeViewModel extends ChangeNotifier {
           entry.endsAt != null &&
           entry.endsAt!.isAfter(DateTime.now()))
       .firstOrNull;
+
   List<StudyQueueItem> queueFor(ChallengeHistoryEntry challenge) {
+    final limit = (challenge.targetCount - challenge.answered).clamp(0, 1000);
+    if (limit == 0) return const [];
+
+    if (challenge.cardIds.isNotEmpty) {
+      final cardMap = <String, StudyQueueItem>{};
+      for (final deck in decks) {
+        for (final card in deck.cards) {
+          if (!card.suspended) {
+            cardMap[card.id] = StudyQueueItem(
+              deckId: deck.id,
+              deckName: deck.name,
+              card: card,
+            );
+          }
+        }
+      }
+      final ordered = <StudyQueueItem>[];
+      final pickedIds = <String>{};
+      for (final id in challenge.cardIds) {
+        final item = cardMap[id];
+        if (item != null && pickedIds.add(id)) {
+          ordered.add(item);
+        }
+        if (ordered.length >= limit) return ordered;
+      }
+      if (ordered.isNotEmpty) return ordered;
+    }
+
     final source = decks.where((deck) =>
         challenge.kind == 'weekly' || challenge.deckIds.contains(deck.id));
     return source
@@ -58,7 +110,7 @@ class ChallengeViewModel extends ChangeNotifier {
                 (!challenge.weakOnly || card.status == CardStatus.aRevisar))
             .map((card) => StudyQueueItem(
                 deckId: deck.id, deckName: deck.name, card: card)))
-        .take((challenge.targetCount - challenge.answered).clamp(0, 1000))
+        .take(limit)
         .toList();
   }
 

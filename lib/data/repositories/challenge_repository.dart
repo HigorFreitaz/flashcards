@@ -90,4 +90,28 @@ class ChallengeRepository extends ChangeNotifier {
     await _apiService!.delete('/challenges/$id');
     await fetchChallenges();
   }
+
+  Future<ChallengeHistoryEntry> generateAiChallenge({
+    required String mode,
+    String prompt = '',
+    int targetCount = 10,
+    int durationDays = 7,
+    List<String> deckIds = const [],
+  }) async {
+    if (_apiService == null) throw StateError('API indisponível.');
+    final res = await _apiService.post('/ai/generate-challenge', {
+      'mode': mode,
+      'prompt': prompt.trim(),
+      'targetCount': targetCount,
+      'durationDays': durationDays,
+      if (deckIds.isNotEmpty) 'deckIds': deckIds,
+    });
+    final created = ChallengeHistoryEntry.fromJson(
+      (res is Map && res['challenge'] is Map<String, dynamic>)
+          ? res['challenge'] as Map<String, dynamic>
+          : (res as Map<String, dynamic>),
+    );
+    await fetchChallenges();
+    return history.where((e) => e.id == created.id).firstOrNull ?? created;
+  }
 }
